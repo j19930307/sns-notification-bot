@@ -267,7 +267,7 @@ async def main():
     firebase = Firebase()
     discord_bot = DiscordBot()
 
-    session = aiohttp.ClientSession()
+    session = aiohttp.ClientSession(max_field_size=32768)
 
     channels = firebase.get_channel_list()
 
