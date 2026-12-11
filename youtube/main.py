@@ -33,31 +33,15 @@ def chunked(iterable, size):
         yield chunk
 
 
-async def safe_call(coro):
-    try:
-        return await coro
-    except Exception as e:
-        print(f"Error: {e}")
-        return None
-
-
 async def fetch_all_video_info(youtube_crawler, video_ids):
-    if not video_ids:
-        return []
-
     results = []
-    has_success = False
-
     for batch in chunked(video_ids, YOUTUBE_BATCH_SIZE):
         async with api_semaphore:
-            info = await safe_call(
-                youtube_crawler.get_videos_info(video_ids=batch)
-            )
-            if info is not None:
-                has_success = True
-                results.extend(info)
-
-    return results if has_success else None
+            info = await youtube_crawler.get_videos_info(video_ids=batch)
+            if info is None:
+                raise RuntimeError("YouTube video lookup failed")
+            results.extend(info)
+    return results
 
 
 async def process_channel(channel, youtube_crawler, firebase, discord_bot):
@@ -109,10 +93,6 @@ async def process_channel(channel, youtube_crawler, firebase, discord_bot):
             youtube_crawler, all_video_ids
         )
 
-        if all_video_info is None:
-            print(f"{channel_name} 獲取影片詳細資訊失敗，跳過此頻道處理")
-            return
-
         shorts_info = [info for info in all_video_info if info.get("id") in short_ids]
         videos_info = [info for info in all_video_info if info.get("id") in video_ids]
         streams_info = [info for info in all_video_info if info.get("id") in stream_ids]
@@ -144,7 +124,7 @@ async def process_channel(channel, youtube_crawler, firebase, discord_bot):
                 firebase.set_latest_short_info(channel_handle=channel.id, short_id=filtered_short_info[0].get("id"),
                                                published_at=filtered_short_info[0].get("published_at"))
             else:
-                print(f"{channel_name} 短影片發送到 Discord 頻道失敗")
+                raise RuntimeError(f"{channel_name} 短影片發送到 Discord 失敗 (HTTP {response.status_code})")
         else:
             print(f"{channel_name} 沒有新短影片")
             if not short_id_found and updated_shorts_info and latest_short.get("id"):
@@ -187,7 +167,7 @@ async def process_channel(channel, youtube_crawler, firebase, discord_bot):
                 firebase.set_latest_video_info(channel_handle=channel.id, video_id=filtered_video_info[0].get("id"),
                                                published_at=filtered_video_info[0].get("published_at"))
             else:
-                print(f"{channel_name} 影片發送到 Discord 頻道失敗")
+                raise RuntimeError(f"{channel_name} 影片發送到 Discord 失敗 (HTTP {response.status_code})")
         else:
             print(f"{channel_name} 沒有新影片")
             if not video_id_found and updated_videos_info and latest_video.get("id"):
@@ -236,7 +216,7 @@ async def process_channel(channel, youtube_crawler, firebase, discord_bot):
                     firebase.set_latest_stream_info(channel_handle=channel.id, stream_id=filtered_stream_info[0].get("id"),
                                                     published_at=filtered_stream_info[0].get("published_at"))
                 else:
-                    print(f"{channel_name} 直播發送到 Discord 頻道失敗")
+                    raise RuntimeError(f"{channel_name} 直播發送到 Discord 失敗 (HTTP {response.status_code})")
             else:
                 print(f"{channel_name} 偵測到新直播紀錄，但已非直播中狀態（可能為存檔重上架），不發送推播")
                 firebase.set_latest_stream_info(channel_handle=channel.id, stream_id=filtered_stream_info[0].get("id"),
