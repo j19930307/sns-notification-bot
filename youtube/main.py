@@ -70,6 +70,16 @@ async def process_channel(channel, youtube_crawler, firebase, discord_bot):
 
         print(f"{channel_name} 開始處理...")
 
+        stored_channel_id = channel.to_dict().get("youtube_channel_id")
+        if not stored_channel_id:
+            video_ids = [channel.get(key).get("id") for key in
+                         ("latest_video", "latest_short", "latest_stream")
+                         if channel.get(key) and channel.get(key).get("id")]
+            async with api_semaphore:
+                stored_channel_id = await youtube_crawler.resolve_channel_id(video_ids)
+            firebase.set_youtube_channel_id(channel.id, stored_channel_id)
+        youtube_crawler.use_channel_id(stored_channel_id)
+
         # ========= 抓 ID =========
 
         latest_short = channel.get("latest_short")
@@ -275,7 +285,7 @@ async def main():
         process_channel(
             channel=channel,
             youtube_crawler=YouTubeCrawler(
-                channel_handle=channel.id,
+                channel_handle=channel.to_dict().get("youtube_channel_id") or channel.id,
                 api_key=os.environ.get("YOUTUBE_DATA_API_KEY"),
                 session=session
             ),
@@ -285,9 +295,13 @@ async def main():
         for channel in channels
     ]
 
-    await asyncio.gather(*tasks)
-
-    await session.close()
+    try:
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        failures = [result for result in results if isinstance(result, Exception)]
+        if failures:
+            raise ExceptionGroup("YouTube channel processing failed", failures)
+    finally:
+        await session.close()
 
 
 if __name__ == "__main__":

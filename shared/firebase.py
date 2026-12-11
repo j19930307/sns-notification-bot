@@ -22,6 +22,11 @@ class Firebase:
     def get_channel_list(self):
         return self.__db.collection("YouTube").stream()
 
+    def set_youtube_channel_id(self, channel_handle: str, channel_id: str):
+        self.__db.collection("YouTube").document(channel_handle).update(
+            {"youtube_channel_id": channel_id}
+        )
+
     def set_latest_short_info(self, channel_handle: str, short_id: str, published_at: datetime):
         doc_ref = self.__db.collection("YouTube").document(channel_handle)
         doc_ref.update({

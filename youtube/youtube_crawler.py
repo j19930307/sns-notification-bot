@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -15,10 +16,32 @@ class YouTubeCrawler:
         self.channel_handle = channel_handle
         self.api_key = api_key or os.environ.get("YOUTUBE_DATA_API_KEY")
         self.session = session
+        self.channel_path = (f'channel/{channel_handle}' if re.fullmatch(r'UC[A-Za-z0-9_-]{22}', channel_handle) else f'@{channel_handle}')
 
     async def _fetch_text(self, url: str) -> str:
         async with self.session.get(url) as response:
+            response.raise_for_status()
             return await response.text()
+
+    async def resolve_channel_id(self, video_ids=None):
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", self.channel_handle):
+            return self.channel_handle
+        if video_ids:
+            videos = await self.get_videos_info(video_ids)
+            if videos is None:
+                raise RuntimeError("YouTube video lookup failed")
+            if videos and videos[0].get("snippet", {}).get("channelId"):
+                return videos[0]["snippet"]["channelId"]
+        params = {"part": "id", "forHandle": self.channel_handle, "key": self.api_key}
+        async with self.session.get("https://www.googleapis.com/youtube/v3/channels", params=params) as response:
+            response.raise_for_status()
+            items = (await response.json()).get("items", [])
+            if not items:
+                raise RuntimeError(f"Cannot resolve YouTube channel: {self.channel_handle}")
+            return items[0]["id"]
+
+    def use_channel_id(self, channel_id):
+        self.channel_path = f"channel/{channel_id}"
 
     # ========= 抓影片 ID =========
 
@@ -27,7 +50,7 @@ class YouTubeCrawler:
         found = False
         try:
             text = await self._fetch_text(
-                f'https://www.youtube.com/@{self.channel_handle}/videos'
+                f'https://www.youtube.com/{self.channel_path}/videos'
             )
 
             tree = html.fromstring(text)
@@ -43,7 +66,7 @@ class YouTubeCrawler:
                     break
 
             if not ytVariableData:
-                return videos_id, found
+                raise ValueError(f"YouTube page missing initial data: {self.channel_handle}")
 
             tabs = ytVariableData['contents']['twoColumnBrowseResultsRenderer']['tabs']
 
@@ -80,15 +103,14 @@ class YouTubeCrawler:
             return videos_id, found
 
         except Exception as e:
-            print(e)
-            return videos_id, found
+            raise RuntimeError(f"Could not retrieve YouTube channel {self.channel_handle}") from e
 
     async def get_latest_short_ids(self, latest_short_id: str):
         videos_id = []
         found = False
         try:
             text = await self._fetch_text(
-                f'https://www.youtube.com/@{self.channel_handle}/shorts'
+                f'https://www.youtube.com/{self.channel_path}/shorts'
             )
 
             tree = html.fromstring(text)
@@ -104,7 +126,7 @@ class YouTubeCrawler:
                     break
 
             if not ytVariableData:
-                return videos_id, found
+                raise ValueError(f"YouTube page missing initial data: {self.channel_handle}")
 
             tabs = ytVariableData['contents']['twoColumnBrowseResultsRenderer']['tabs']
 
@@ -143,15 +165,14 @@ class YouTubeCrawler:
             return videos_id, found
 
         except Exception as e:
-            print(e)
-            return videos_id, found
+            raise RuntimeError(f"Could not retrieve YouTube channel {self.channel_handle}") from e
 
     async def get_latest_stream_ids(self, latest_stream_id: str):
         videos_id = []
         found = False
         try:
             text = await self._fetch_text(
-                f'https://www.youtube.com/@{self.channel_handle}/streams'
+                f'https://www.youtube.com/{self.channel_path}/streams'
             )
 
             tree = html.fromstring(text)
@@ -167,7 +188,7 @@ class YouTubeCrawler:
                     break
 
             if not ytVariableData:
-                return videos_id, found
+                raise ValueError(f"YouTube page missing initial data: {self.channel_handle}")
 
             tabs = ytVariableData['contents']['twoColumnBrowseResultsRenderer']['tabs']
 
@@ -210,8 +231,7 @@ class YouTubeCrawler:
             return videos_id, found
 
         except Exception as e:
-            print(e)
-            return videos_id, found
+            raise RuntimeError(f"Could not retrieve YouTube channel {self.channel_handle}") from e
 
     # ========= 影片詳細資訊 =========
 
