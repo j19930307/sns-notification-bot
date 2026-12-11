@@ -73,4 +73,4 @@ jobs:
           gcloud compute ssh ${{ env.GCE_USERNAME }}@${{ env.GCE_INSTANCE_NAME }} \
             --zone=${{ env.GCE_INSTANCE_ZONE }} \
             --project=${{ env.GCP_PROJECT_ID }} \
-            --command="(echo '1-59/3 * * * * cd ~/my-app && timeout 170 ./venv/bin/python -m youtube.main >> ~/cron.log 2>&1'; echo '*/5 * * * * cd ~/my-app && timeout 280 ./venv/bin/python -m cosmo.main >> ~/cron_cosmo.log 2>&1'; echo '*/5 * * * * cd ~/my-app && timeout 270 ./venv/bin/python -m bstage.main >> ~/cron_bstage.log 2>&1'; echo '2-59/5 * * * * cd ~/my-app && timeout 270 ./venv/bin/python -m berriz.main >> ~/cron_berriz.log 2>&1') | crontab -"
+            --command="(echo '1-59/3 * * * * cd ~/my-app && ./venv/bin/python -m youtube.scheduled >> ~/cron.log 2>&1'; echo '*/5 * * * * cd ~/my-app && timeout 280 ./venv/bin/python -m cosmo.main >> ~/cron_cosmo.log 2>&1'; echo '*/5 * * * * cd ~/my-app && timeout 270 ./venv/bin/python -m bstage.main >> ~/cron_bstage.log 2>&1'; echo '2-59/5 * * * * cd ~/my-app && timeout 270 ./venv/bin/python -m berriz.main >> ~/cron_berriz.log 2>&1') | crontab -"

@@ -250,14 +250,11 @@ class YouTubeCrawler:
         try:
             async with self.session.get(url, params=params) as response:
                 if response.status != 200:
-                    text = await response.text()
-                    print(f"YouTube API 請求失敗，狀態碼: {response.status}。請檢查您的 YOUTUBE_DATA_API_KEY。回應內容: {text}")
-                    return None
+                    raise RuntimeError(f"YouTube video API returned HTTP {response.status}")
                 data = await response.json()
                 return data.get("items", [])
-        except Exception as e:
-            print(f"獲取影片資訊時發生錯誤: {e}")
-            return None
+        except aiohttp.ClientError as exc:
+            raise RuntimeError("YouTube video API request failed") from exc
 
     # ========= 發佈時間處理 =========
 
