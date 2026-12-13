@@ -25,7 +25,7 @@ class DiscordBot:
                 })
             }
             # files 格式: [('files[0]', (filename, file_bytes, content_type)), ...]
-            return requests.post(url, headers=headers, data=data, files=files)
+            return requests.post(url, headers=headers, data=data, files=files, timeout=15)
         else:
             # 無檔案時使用標準 application/json
             headers['Content-Type'] = 'application/json'
@@ -33,4 +33,4 @@ class DiscordBot:
                 "content": content,
                 "embeds": embed_dicts
             })
-            return requests.post(url, headers=headers, data=payload)
+            return requests.post(url, headers=headers, data=payload, timeout=15)

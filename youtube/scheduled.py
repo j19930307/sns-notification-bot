@@ -48,7 +48,7 @@ def report_failure(reason):
 def main():
     load_dotenv()
     try:
-        result = subprocess.run([sys.executable, "-m", "youtube.main"], timeout=RUN_TIMEOUT_SECONDS, check=False)
+        result = subprocess.run([sys.executable, "-u", "-m", "youtube.main"], timeout=RUN_TIMEOUT_SECONDS, check=False)
         status = result.returncode
         reason = f"結束代碼 {status}"
     except subprocess.TimeoutExpired:
