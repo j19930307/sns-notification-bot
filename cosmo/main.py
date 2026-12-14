@@ -19,6 +19,7 @@ from sns_core.models import SocialPost, PostAuthor
 from sns_core.clients.discord_messages import post_message
 
 from shared.firebase import Firebase
+from cosmo.session_alert import clear_session_failure, report_session_failure
 
 # 註冊 Cosmo Room 來源圖示與名稱
 dm._SOURCE_MAP["shop.cosmo.fans"] = ("Cosmo Room", "https://static.cosmo.fans/assets/triples-logo.png")
@@ -98,8 +99,11 @@ async def process_cosmo_room_posts(firebase: Firebase, session: aiohttp.ClientSe
         async with session.get(url, headers=headers) as resp:
             if resp.status != 200:
                 print(f"❌ 取得 Cosmo Room Posts 失敗 (Status {resp.status})")
+                if resp.status == 401:
+                    report_session_failure()
                 return
             data = await resp.json()
+            clear_session_failure()
     except Exception as e:
         print(f"❌ 請求 Cosmo Room Posts 時發生錯誤: {e}")
         return
