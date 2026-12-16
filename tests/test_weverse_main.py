@@ -25,7 +25,7 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(section['components'][0]['content'], '**[밍](https://weverse.io/qwer/artist/2-182123749)**\n\nAAA 때 사진 🥰\n자두 자두 졸려…💤')
         self.assertEqual(section['accessory']['media']['url'], 'https://phinf.wevpstatic.net/avatar.jpg')
         self.assertEqual(gallery, {'type': 12, 'items': [{'media': {'url': 'https://phinf.wevpstatic.net/photo.jpg'}}]})
-        self.assertEqual(footer['content'], '-# <:sns_weverse:1582336978165174323> Weverse · <t:1797324243:s>')
+        self.assertEqual(footer['content'], '-# Weverse · <t:1797324243:s>')
 
     def test_emoji_names_keep_emoji_outside_clickable_text(self):
         url = 'https://weverse.io/qwer/artist/2-182123749'

@@ -106,6 +106,7 @@ class ScheduledTests(unittest.TestCase):
                      patch.object(firebase_admin, 'initialize_app', side_effect=error if stage == 'firebase' else None), \
                      patch.object(firestore, 'client', return_value=db), \
                      patch.object(weverse_main, 'WeverseAPI', return_value=api), \
+                     patch.object(weverse_main, 'resolve_weverse_emoji', return_value=''), \
                      patch.object(weverse_main, 'send_post', side_effect=error if stage == 'discord' else None), \
                      patch.object(self.worker.subprocess, 'run', side_effect=execute):
                     self.post.reset_mock()

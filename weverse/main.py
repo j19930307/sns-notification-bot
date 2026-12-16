@@ -58,12 +58,34 @@ def post_components(channel_id, files=None, **payload):
     return response
 
 
-def send_post(channel, post, post_message, download=None):
+def resolve_weverse_emoji():
+    """Resolve this run's bot-owned application emoji without blocking delivery."""
+    headers = {'Authorization': f'Bot {os.environ["BOT_TOKEN"]}'}
+    try:
+        response = requests.get('https://discord.com/api/v10/oauth2/applications/@me', headers=headers, timeout=5)
+        response.raise_for_status()
+        app_id = response.json()['id']
+        if not isinstance(app_id, str) or not re.fullmatch(r'[0-9]{1,20}', app_id):
+            logging.warning('Discord application ID invalid; using text footer')
+            return ''
+        response = requests.get(f'https://discord.com/api/v10/applications/{app_id}/emojis', headers=headers, timeout=5)
+        response.raise_for_status()
+        for emoji in response.json()['items']:
+            emoji_id = emoji.get('id')
+            if emoji.get('name') == 'sns_weverse' and isinstance(emoji_id, str) and re.fullmatch(r'[0-9]{1,20}', emoji_id):
+                return f'<{"a" if emoji.get("animated") is True else ""}:sns_weverse:{emoji_id}>'
+        logging.warning('Discord application emoji sns_weverse not found; using text footer')
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):
+        logging.warning('Discord application emoji lookup failed; using text footer')
+    return ''
+
+
+def send_post(channel, post, post_message, download=None, emoji=''):
     with ExitStack() as stack:
-        return _send_post(channel, post, post_message, download, stack)
+        return _send_post(channel, post, post_message, download, stack, emoji)
 
 
-def _send_post(channel, post, post_message, download, stack):
+def _send_post(channel, post, post_message, download, stack, emoji):
     link = post.get('shareUrl')
     if not safe_url(link, 'weverse.io'):
         raise ValueError('Invalid Weverse post URL')
@@ -88,7 +110,7 @@ def _send_post(channel, post, post_message, download, stack):
         first = {'type': 9, 'components': [text_component], 'accessory': {'type': 11, 'media': {'url': avatar}}}
     else:
         first = text_component
-    footer = '-# <:sns_weverse:1582336978165174323> Weverse'
+    footer = f'-# {emoji + " " if emoji else ""}Weverse'
     timestamp = post.get('publishedAt')
     if type(timestamp) is int and 0 <= timestamp <= 253402300799999:
         footer += f' · <t:{timestamp // 1000}:s>'
@@ -189,7 +211,8 @@ def main():
         raise RuntimeError('FIREBASE_ADMIN_KEY and BOT_TOKEN are required')
     firebase_admin.initialize_app(credentials.Certificate(decode_base64_json(key)))
     api = WeverseAPI()
-    run(firestore.client(), api.fetch_page, lambda channel, post: send_post(channel, post, post_components, lambda data, file, limit: download_video(api, data, file, limit)))
+    emoji = resolve_weverse_emoji()
+    run(firestore.client(), api.fetch_page, lambda channel, post: send_post(channel, post, post_components, lambda data, file, limit: download_video(api, data, file, limit), emoji))
 
 
 if __name__ == '__main__':
