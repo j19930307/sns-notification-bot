@@ -1,16 +1,11 @@
 import logging
-import re
 from copy import deepcopy
 from datetime import datetime, timezone
 
+from sns_core.clients.weverse import artist_document_id
+
 LOG = logging.getLogger(__name__)
 PAGE_SIZE = 20
-
-
-def artist_document_id(name):
-    name = ''.join(c for c in name.replace('/', '_') if ord(c) >= 32 and ord(c) != 127)
-    name = name.encode('utf-8')[:1500].decode('utf-8', errors='ignore')
-    return 'artist' if name in ('', '.', '..') or re.fullmatch(r'__.*__', name) else name
 
 
 def poll_subscription(subscription, fetch, send, save):

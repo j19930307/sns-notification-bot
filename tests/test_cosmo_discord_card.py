@@ -221,7 +221,7 @@ class CosmoCardTests(unittest.TestCase):
         sent.assert_not_called()
         self.assertTrue(paths and all(not os.path.exists(p) for p in paths))
 
-    @patch("shared.discord_card.requests.post")
+    @patch("sns_core.clients.discord_cards.requests.post")
     @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
     def test_post_components_json_and_multipart(self, http):
         post_components(channel_id="123", flags=32768, components=[], allowed_mentions={"parse": []})
@@ -241,7 +241,7 @@ class CosmoCardTests(unittest.TestCase):
         resp = Mock(status_code=200, headers={"Content-Length": "999", "Content-Type": "video/mp4"})
         resp.__enter__ = Mock(return_value=resp)
         resp.__exit__ = Mock(return_value=False)
-        with patch("shared.discord_card.requests.get", return_value=resp):
+        with patch("sns_core.utils.media.requests.get", return_value=resp):
             self.assertFalse(download_video("https://static.cosmo.fans/v.mp4", io.BytesIO(), 100))
 
         # Oversized by streamed chunks
@@ -250,7 +250,7 @@ class CosmoCardTests(unittest.TestCase):
         resp.__enter__ = Mock(return_value=resp)
         resp.__exit__ = Mock(return_value=False)
         buf = io.BytesIO()
-        with patch("shared.discord_card.requests.get", return_value=resp):
+        with patch("sns_core.utils.media.requests.get", return_value=resp):
             self.assertFalse(download_video("https://static.cosmo.fans/v.mp4", buf, 20))
             self.assertLessEqual(buf.tell(), 20)
 
@@ -258,7 +258,7 @@ class CosmoCardTests(unittest.TestCase):
         resp = Mock(status_code=404, headers={})
         resp.__enter__ = Mock(return_value=resp)
         resp.__exit__ = Mock(return_value=False)
-        with patch("shared.discord_card.requests.get", return_value=resp):
+        with patch("sns_core.utils.media.requests.get", return_value=resp):
             with self.assertRaises(VideoUnavailable):
                 download_video("https://static.cosmo.fans/v.mp4", io.BytesIO(), 100)
 
@@ -266,7 +266,7 @@ class CosmoCardTests(unittest.TestCase):
         resp = Mock(status_code=200, headers={"Content-Type": "text/html"})
         resp.__enter__ = Mock(return_value=resp)
         resp.__exit__ = Mock(return_value=False)
-        with patch("shared.discord_card.requests.get", return_value=resp):
+        with patch("sns_core.utils.media.requests.get", return_value=resp):
             with self.assertRaises(VideoUnavailable):
                 download_video("https://static.cosmo.fans/v.mp4", io.BytesIO(), 100)
 
@@ -276,11 +276,11 @@ class CosmoCardTests(unittest.TestCase):
         emojis_resp = Mock()
         emojis_resp.json.return_value = {"items": [{"name": "sns_cosmo", "id": "222222"}]}
         with patch.dict("os.environ", {"BOT_TOKEN": "secret-token"}), \
-             patch.object(shared_card.requests, "get", side_effect=[app_resp, emojis_resp]):
+             patch("sns_core.clients.discord_cards.requests.get", side_effect=[app_resp, emojis_resp]):
             self.assertEqual(resolve_cosmo_emoji(), "<:sns_cosmo:222222>")
 
         with patch.dict("os.environ", {"BOT_TOKEN": "secret-token"}), \
-             patch.object(shared_card.requests, "get", side_effect=requests.Timeout("secret-token")), \
+             patch("sns_core.clients.discord_cards.requests.get", side_effect=requests.Timeout("secret-token")), \
              patch("logging.warning") as warning:
             self.assertEqual(resolve_cosmo_emoji(), "")
             self.assertTrue(warning.called)

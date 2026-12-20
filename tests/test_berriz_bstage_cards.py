@@ -52,14 +52,14 @@ class SharedVideoDispatchTests(unittest.TestCase):
 
     def test_download_media_video_dispatches_by_extension(self):
         buf = io.BytesIO()
-        with patch.object(discord_card, "download_m3u8_video", return_value=True) as m3u8, \
-             patch.object(discord_card, "download_http_video", return_value=True) as http:
+        with patch("sns_core.utils.media.download_m3u8_video", return_value=True) as m3u8, \
+             patch("sns_core.utils.media.download_http_video", return_value=True) as http:
             discord_card.download_media_video("https://cdn.example/a/stream.m3u8?sig=1", buf, 100)
             m3u8.assert_called_once()
             http.assert_not_called()
 
-        with patch.object(discord_card, "download_m3u8_video", return_value=True) as m3u8, \
-             patch.object(discord_card, "download_http_video", return_value=True) as http:
+        with patch("sns_core.utils.media.download_m3u8_video", return_value=True) as m3u8, \
+             patch("sns_core.utils.media.download_http_video", return_value=True) as http:
             discord_card.download_media_video("https://cdn.example/a/clip.mp4", buf, 100)
             http.assert_called_once()
             m3u8.assert_not_called()
@@ -88,8 +88,8 @@ class SharedVideoDispatchTests(unittest.TestCase):
         created_resp.json.return_value = {"id": "333333", "name": "sns_berriz"}
 
         with patch.dict("os.environ", {"BOT_TOKEN": "secret-token"}), \
-             patch.object(discord_card.requests, "get", side_effect=[app_resp, empty_emojis, img_resp]) as get, \
-             patch.object(discord_card.requests, "post", return_value=created_resp) as post:
+             patch("sns_core.clients.discord_cards.requests.get", side_effect=[app_resp, empty_emojis, img_resp]) as get, \
+             patch("sns_core.clients.discord_cards.requests.post", return_value=created_resp) as post:
             result = discord_card.resolve_platform_emoji(SocialPlatform.BERRIZ)
 
         self.assertEqual(result, "<:sns_berriz:333333>")
