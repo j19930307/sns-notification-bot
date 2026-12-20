@@ -43,7 +43,7 @@ class ApplicationEmojiTests(unittest.TestCase):
                 for call in sent.call_args_list:
                     self.assertEqual(len(call.kwargs['components']), 3)
                     for card in call.kwargs['components']:
-                        self.assertEqual(card['components'][-1]['content'], f'-# <:sns_weverse:{emoji_id}> Weverse · <t:2:s>')
+                        self.assertEqual(card['components'][-1]['content'], f'-# <:sns_weverse:{emoji_id}> · <t:2:s>')
 
     def test_missing_or_failed_lookup_falls_back_without_leaking_token(self):
         cases = [

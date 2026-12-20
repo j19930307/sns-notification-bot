@@ -1,15 +1,8 @@
 import asyncio
 import json
-import os
 import random
 import re
-import tempfile
-from pathlib import Path
-from urllib.parse import urlparse
 from typing import Any
-
-from sns_core.clients.discord_messages import build_embeds, build_text_embed, post_message
-from sns_core.utils.media import cleanup_local_files, download_m3u8_to_mp4
 
 import requests
 from dateutil import parser
@@ -19,6 +12,13 @@ from sns_core import (
     PostAuthor,
     SocialPlatform,
     SocialPost,
+)
+
+from shared.discord_card import (
+    download_media_video,
+    post_components,
+    resolve_platform_emoji,
+    send_social_post,
 )
 
 ua = UserAgent()
@@ -36,6 +36,7 @@ class BstageBot:
         self.__firestore = firestore
         self.__mnet_plus_build_id = None
         self.__bstage_build_ids = {}
+        self.__emojis: dict[str, str] = {}
 
     def _fetch_mnet_plus_build_id(self):
         response = requests.get("https://artist.mnetplus.world", headers=headers, timeout=20)
@@ -166,94 +167,28 @@ class BstageBot:
             created_at=convert_to_datetime(post["publishedAt"]),
         )
 
-    def _download_image(self, media_url: str, destination_dir: str, index: int) -> str | None:
-        filename = Path(urlparse(media_url).path).name or f"image_{index}.jpg"
-        output_path = os.path.join(destination_dir, f"image_{index}_{filename}")
-        downloaded_size = 0
-        oversized = False
+    def _get_emoji(self, platform: SocialPlatform) -> str:
+        key = platform.name
+        if key not in self.__emojis:
+            self.__emojis[key] = resolve_platform_emoji(platform)
+        return self.__emojis[key]
 
-        response = requests.get(media_url, headers=headers, stream=True, timeout=30)
-        response.raise_for_status()
-        with open(output_path, "wb") as file:
-            for chunk in response.iter_content(chunk_size=8192):
-                if not chunk:
-                    continue
-                downloaded_size += len(chunk)
-                if downloaded_size > 25 * 1024 * 1024:
-                    oversized = True
-                    break
-                file.write(chunk)
-
-        if oversized:
-            os.remove(output_path)
-            print(f"媒體超過 Discord 25MB 限制，改傳連結: {media_url}")
-            return None
-        return output_path
-
-    def _download_video(self, media_url: str, destination_dir: str, index: int) -> str | None:
-        output_path = os.path.join(destination_dir, f"video_{index}.mp4")
-        file_path = download_m3u8_to_mp4(media_url, output_path)
-        if file_path is None or not os.path.exists(file_path):
-            return None
-        if os.path.getsize(file_path) > 25 * 1024 * 1024:
-            cleanup_local_files([file_path])
-            print(f"媒體超過 Discord 25MB 限制，改傳連結: {media_url}")
-            return None
-        return file_path
-
-    def _send_social_post_with_all_media(self, channel_id: str, social_post: SocialPost) -> None:
-        """Send the post card followed by every downloadable image and video attachment."""
-        if len(social_post.images or []) <= 4 and not social_post.videos:
-            post_message(
-                channel_id=channel_id,
-                content=social_post.post_link,
-                embeds=build_embeds(social_post),
-            )
-            return
-
-        post_message(
-            channel_id=channel_id,
-            content=social_post.post_link,
-            embeds=build_text_embed(social_post),
+    def _send_social_post_with_all_media(
+        self,
+        channel_id: str,
+        social_post: SocialPost,
+        *,
+        platform: SocialPlatform = SocialPlatform.BSTAGE,
+    ) -> None:
+        """Send the post using Components v2 cards matching Weverse's layout and media handling."""
+        send_social_post(
+            channel_id,
+            social_post,
+            platform=platform,
+            post_message=post_components,
+            download=download_media_video,
+            emoji=self._get_emoji(platform),
         )
-
-        media_dir = tempfile.mkdtemp(prefix="sns-media-")
-        downloaded_files: list[str] = []
-        media_links: list[str] = []
-        try:
-            for index, image_url in enumerate(social_post.images or [], start=1):
-                try:
-                    file_path = self._download_image(image_url, media_dir, index)
-                    if file_path:
-                        downloaded_files.append(file_path)
-                    else:
-                        media_links.append(image_url)
-                except requests.RequestException as error:
-                    print(f"圖片下載失敗，改傳連結 {image_url}: {error}")
-                    media_links.append(image_url)
-
-            for index, video_url in enumerate(social_post.videos or [], start=1):
-                try:
-                    file_path = self._download_video(video_url, media_dir, index)
-                    if file_path:
-                        downloaded_files.append(file_path)
-                    else:
-                        media_links.append(video_url)
-                except Exception as error:
-                    print(f"影片下載失敗，改傳連結 {video_url}: {error}")
-                    media_links.append(video_url)
-
-            for start in range(0, len(downloaded_files), 10):
-                post_message(channel_id=channel_id, file_paths=downloaded_files[start:start + 10])
-
-            if media_links:
-                post_message(channel_id=channel_id, content="\n".join(media_links))
-        finally:
-            cleanup_local_files(downloaded_files)
-            try:
-                os.rmdir(media_dir)
-            except OSError:
-                pass
 
     async def execute(self):
         bstage_subscribed_list = await self.__firestore.get_subscribed_list(SocialPlatform.BSTAGE)
@@ -286,13 +221,15 @@ class BstageBot:
             post_count = len(social_posts)
             if post_count != 0:
                 print(f"有 {post_count} 則發文")
-                for social_post in reversed(social_posts):
+                for social_post in sorted(social_posts, key=lambda item: item.created_at):
                     print(social_post)
-                    self._send_social_post_with_all_media(discord_channel_id, social_post)
-                # 儲存最新發文時間
-                updated_at = max([social_post.created_at for social_post in social_posts])
-                print(f"更新最後發文時間: {updated_at}")
-                await self.__firestore.set_updated_at(SocialPlatform.BSTAGE, artist, updated_at)
+                    self._send_social_post_with_all_media(
+                        discord_channel_id,
+                        social_post,
+                        platform=SocialPlatform.BSTAGE,
+                    )
+                    print(f"更新最後發文時間: {social_post.created_at}")
+                    await self.__firestore.set_updated_at(SocialPlatform.BSTAGE, artist, social_post.created_at)
             else:
                 print("無新發文")
             print("抓取結束")
@@ -327,13 +264,15 @@ class BstageBot:
             post_count = len(social_posts)
             if post_count != 0:
                 print(f"有 {post_count} 則發文")
-                for social_post in reversed(social_posts):
+                for social_post in sorted(social_posts, key=lambda item: item.created_at):
                     print(social_post)
-                    self._send_social_post_with_all_media(discord_channel_id, social_post)
-                # 儲存最新發文時間
-                updated_at = max([social_post.created_at for social_post in social_posts])
-                print(f"更新最後發文時間: {updated_at}")
-                await self.__firestore.set_updated_at(SocialPlatform.MNET_PLUS, artist, updated_at)
+                    self._send_social_post_with_all_media(
+                        discord_channel_id,
+                        social_post,
+                        platform=SocialPlatform.MNET_PLUS,
+                    )
+                    print(f"更新最後發文時間: {social_post.created_at}")
+                    await self.__firestore.set_updated_at(SocialPlatform.MNET_PLUS, artist, social_post.created_at)
             else:
                 print("無新發文")
             print("抓取結束")

@@ -1,10 +1,7 @@
 import asyncio
-import io
 import os
 import sys
-import tempfile
 import time
-from datetime import datetime, timezone
 
 if sys.platform == 'win32':
     sys.stdout.reconfigure(encoding='utf-8')
@@ -13,17 +10,9 @@ import aiohttp
 import requests
 from dotenv import load_dotenv
 
-import sns_core.clients.discord_messages as dm
-from sns_core import build_embeds, build_text_embed
-from sns_core.models import SocialPost, PostAuthor
-from sns_core.clients.discord_messages import post_message
-
 from shared.firebase import Firebase
+from cosmo.discord_card import download_video, post_components, resolve_cosmo_emoji, send_post
 from cosmo.session_alert import clear_session_failure, report_session_failure
-
-# 註冊 Cosmo Room 來源圖示與名稱
-dm._SOURCE_MAP["shop.cosmo.fans"] = ("Cosmo Room", "https://static.cosmo.fans/assets/triples-logo.png")
-dm._SOURCE_MAP["cosmo.fans"] = ("Cosmo Room", "https://static.cosmo.fans/assets/triples-logo.png")
 
 
 def sync_posts_to_supabase(posts: list[dict], artist_id: str = "tripleS"):
@@ -127,114 +116,25 @@ async def process_cosmo_room_posts(firebase: Firebase, session: aiohttp.ClientSe
         return
 
     new_posts.sort(key=lambda x: x.get("id"))
-    print(f"🎉 偵測到 {len(new_posts)} 篇 Cosmo Room 新貼文！準備使用 sns_core 發送至 Discord...")
+    print(f"🎉 偵測到 {len(new_posts)} 篇 Cosmo Room 新貼文！準備使用 Components v2 卡片發送至 Discord...")
+    emoji = resolve_cosmo_emoji()
 
     for post in new_posts:
         post_id = post.get("id")
-        author_info = post.get("author", {})
+        author_info = post.get("author") if isinstance(post.get("author"), dict) else {}
         author_name = author_info.get("nickname", "Artist")
-        profile_img = author_info.get("profileImage", "")
         content = post.get("content", "")
         created_at_str = post.get("createdAt")
-        media_list = post.get("media", [])
-
-        dt = None
-        if created_at_str:
-            try:
-                dt = datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
-            except Exception:
-                dt = datetime.now(timezone.utc)
-
-        author_obj = PostAuthor(name=author_name, url=profile_img)
-        images = [m.get("url") for m in media_list if m.get("kind") == "image" and m.get("url")]
-        videos = [m.get("url") for m in media_list if m.get("kind") == "video" and m.get("url")]
-
-        social_post = SocialPost(
-            post_link=f"https://shop.cosmo.fans/bff/v4/room-posts/{post_id}",
-            author=author_obj,
-            text=content,
-            images=images,
-            videos=videos,
-            created_at=dt
-        )
-
-        use_build_embeds = (len(images) <= 4 and len(videos) == 0)
 
         try:
-            if use_build_embeds:
-                embeds = build_embeds(social_post)
-                post_message(
-                    channel_id=discord_channel_id,
-                    embeds=embeds,
-                    show_all=False
-                )
-            else:
-                embeds = build_text_embed(social_post)
-
-                # 1. 先發送文字 Embed 卡片
-                post_message(
-                    channel_id=discord_channel_id,
-                    embeds=embeds,
-                    show_all=False
-                )
-
-                # 2. 下載所有實體媒體檔案並接在 Embed 後面發送
-                temp_dir = tempfile.mkdtemp()
-                downloaded_files = []
-                oversized_media_urls = []
-                all_media_urls = images + videos
-
-                for m_idx, media_url in enumerate(all_media_urls):
-                    try:
-                        async with session.get(media_url) as media_resp:
-                            if media_resp.status == 200:
-                                file_data = await media_resp.read()
-                                filename = media_url.split("/")[-1].split("?")[0]
-                                if not filename:
-                                    filename = f"media_{m_idx + 1}.jpg"
-
-                                if len(file_data) > 25 * 1024 * 1024:
-                                    print(f"⚠️ 媒體檔案容量 ({len(file_data) / (1024*1024):.2f}MB) 超過 Discord 25MB 限制，改用 URL 連結發送")
-                                    oversized_media_urls.append(media_url)
-                                else:
-                                    temp_file_path = os.path.join(temp_dir, filename)
-                                    with open(temp_file_path, "wb") as f:
-                                        f.write(file_data)
-                                    downloaded_files.append(temp_file_path)
-                    except Exception as e:
-                        print(f"下載 Cosmo 媒體檔案失敗 {media_url}: {e}")
-
-                try:
-                    if downloaded_files:
-                        chunk_size = 10
-                        for i in range(0, len(downloaded_files), chunk_size):
-                            chunk_files = downloaded_files[i:i + chunk_size]
-                            post_message(
-                                channel_id=discord_channel_id,
-                                file_paths=chunk_files,
-                                show_all=False
-                            )
-                            await asyncio.sleep(1.0)
-
-                    if oversized_media_urls:
-                        links_text = "\n".join([f"{url}" for url in oversized_media_urls])
-                        post_message(
-                            channel_id=discord_channel_id,
-                            content=links_text,
-                            show_all=False
-                        )
-                finally:
-                    for fp in downloaded_files:
-                        try:
-                            os.remove(fp)
-                        except Exception:
-                            pass
-                    try:
-                        os.rmdir(temp_dir)
-                    except Exception:
-                        pass
-
-            print(f"✅ Cosmo Room 貼文 #{post_id} ({author_name}) 成功發送到 Discord 頻道 (use_build_embeds={use_build_embeds})")
+            send_post(
+                discord_channel_id,
+                post,
+                post_message=post_components,
+                download=download_video,
+                emoji=emoji,
+            )
+            print(f"✅ Cosmo Room 貼文 #{post_id} ({author_name}) 成功發送到 Discord 頻道")
             firebase.set_latest_cosmo_room_post_info(
                 artist_id=artist_id,
                 post_id=post_id,
@@ -242,9 +142,9 @@ async def process_cosmo_room_posts(firebase: Firebase, session: aiohttp.ClientSe
                 author=author_name,
                 content=content
             )
-
         except Exception as e:
             print(f"❌ Cosmo Room 貼文 #{post_id} 發送至 Discord 失敗: {e}")
+            break
 
         await asyncio.sleep(1.0)
 

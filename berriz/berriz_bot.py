@@ -1,123 +1,45 @@
 import asyncio
-import json
-import os
 import random
-import tempfile
 from datetime import datetime, timezone
-from pathlib import Path
-from urllib.parse import urlparse
 
 import requests
 from dateutil import parser
 from fake_useragent import UserAgent
 from sns_core import FirestoreSubscriptionStore, PostAuthor, SocialPlatform, SocialPost
-from sns_core.clients.discord_messages import build_embeds, build_text_embed, post_message
-from sns_core.utils.media import cleanup_local_files, download_m3u8_to_mp4
 
+from shared.discord_card import (
+    download_media_video,
+    post_components,
+    resolve_platform_emoji,
+    send_social_post,
+)
 
-DISCORD_MAX_FILE_SIZE = 25 * 1024 * 1024
-DISCORD_FILE_BATCH_SIZE = 10
 VIDEO_URL_KEYS = ("videoUrl", "url", "hlsPath", "playUrl", "sourceUrl")
 
 
 class BerrizBot:
     def __init__(self, firestore: FirestoreSubscriptionStore):
         self.__firestore = firestore
+        self.__emoji: str | None = None
 
     def _request_headers(self) -> dict[str, str]:
         return {"user-agent": UserAgent().random}
 
-    def _download_image(self, media_url: str, destination_dir: str, index: int) -> str | None:
-        filename = Path(urlparse(media_url).path).name or f"image_{index}.jpg"
-        output_path = os.path.join(destination_dir, f"image_{index}_{filename}")
-        downloaded_size = 0
-        oversized = False
-
-        with requests.get(media_url, headers=self._request_headers(), stream=True, timeout=30) as response:
-            response.raise_for_status()
-            with open(output_path, "wb") as file:
-                for chunk in response.iter_content(chunk_size=8192):
-                    if not chunk:
-                        continue
-                    downloaded_size += len(chunk)
-                    if downloaded_size > DISCORD_MAX_FILE_SIZE:
-                        oversized = True
-                        break
-                    file.write(chunk)
-
-        if oversized:
-            os.remove(output_path)
-            print(f"媒體超過 Discord 25MB 限制，改傳連結: {media_url}")
-            return None
-        return output_path
-
-    def _download_video(self, media_url: str, destination_dir: str, index: int) -> str | None:
-        output_path = os.path.join(destination_dir, f"video_{index}.mp4")
-        file_path = download_m3u8_to_mp4(media_url, output_path)
-        if file_path is None or not os.path.exists(file_path):
-            return None
-        if os.path.getsize(file_path) > DISCORD_MAX_FILE_SIZE:
-            cleanup_local_files([file_path])
-            print(f"媒體超過 Discord 25MB 限制，改傳連結: {media_url}")
-            return None
-        return file_path
+    def _get_emoji(self) -> str:
+        if self.__emoji is None:
+            self.__emoji = resolve_platform_emoji(SocialPlatform.BERRIZ)
+        return self.__emoji
 
     def _send_social_post_with_all_media(self, channel_id: str, social_post: SocialPost) -> None:
-        """Send the post card followed by every downloadable image and video attachment."""
-        if len(social_post.images or []) <= 4 and not social_post.videos:
-            post_message(
-                channel_id=channel_id,
-                content=social_post.post_link,
-                embeds=build_embeds(social_post),
-            )
-            return
-
-        post_message(
-            channel_id=channel_id,
-            content=social_post.post_link,
-            embeds=build_text_embed(social_post),
+        """Send the post using Components v2 cards matching Weverse's layout and media handling."""
+        send_social_post(
+            channel_id,
+            social_post,
+            platform=SocialPlatform.BERRIZ,
+            post_message=post_components,
+            download=download_media_video,
+            emoji=self._get_emoji(),
         )
-
-        media_dir = tempfile.mkdtemp(prefix="sns-media-")
-        downloaded_files: list[str] = []
-        media_links: list[str] = []
-        try:
-            for index, image_url in enumerate(social_post.images or [], start=1):
-                try:
-                    file_path = self._download_image(image_url, media_dir, index)
-                    if file_path:
-                        downloaded_files.append(file_path)
-                    else:
-                        media_links.append(image_url)
-                except requests.RequestException as error:
-                    print(f"圖片下載失敗，改傳連結 {image_url}: {error}")
-                    media_links.append(image_url)
-
-            for index, video_url in enumerate(social_post.videos or [], start=1):
-                try:
-                    file_path = self._download_video(video_url, media_dir, index)
-                    if file_path:
-                        downloaded_files.append(file_path)
-                    else:
-                        media_links.append(video_url)
-                except Exception as error:
-                    print(f"影片下載失敗，改傳連結 {video_url}: {error}")
-                    media_links.append(video_url)
-
-            for start in range(0, len(downloaded_files), DISCORD_FILE_BATCH_SIZE):
-                post_message(
-                    channel_id=channel_id,
-                    file_paths=downloaded_files[start:start + DISCORD_FILE_BATCH_SIZE],
-                )
-
-            if media_links:
-                post_message(channel_id=channel_id, content="\n".join(media_links))
-        finally:
-            cleanup_local_files(downloaded_files)
-            try:
-                os.rmdir(media_dir)
-            except OSError:
-                pass
 
     @staticmethod
     def _extract_video_urls(media: dict) -> list[str]:
@@ -161,12 +83,11 @@ class BerrizBot:
                 print("沒有新的 Berriz 貼文")
                 continue
 
-            for post in reversed(posts):
+            for post in sorted(posts, key=lambda item: item.created_at):
                 self._send_social_post_with_all_media(discord_channel_id, post)
-
-            updated_at = max(post.created_at for post in posts if post.created_at is not None)
-            print(f"更新最後發文時間: {updated_at}")
-            await self.__firestore.set_updated_at(SocialPlatform.BERRIZ, artist, updated_at)
+                if post.created_at is not None:
+                    print(f"更新最後發文時間: {post.created_at}")
+                    await self.__firestore.set_updated_at(SocialPlatform.BERRIZ, artist, post.created_at)
 
     def _extract_posts_data(
         self,
