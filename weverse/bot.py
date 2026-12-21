@@ -37,8 +37,11 @@ def poll_subscription(subscription, fetch, send, save):
         for post in page_posts:
             if not isinstance(post, dict) or not isinstance(post.get('postId'), str) or not post['postId'] or type(post.get('publishedAt')) is not int:
                 raise ValueError('Invalid Weverse post')
+            if 'membershipOnly' in post and type(post['membershipOnly']) is not bool:
+                raise ValueError('Invalid Weverse membership flag')
             previous = seen.get(post['postId'])
-            if previous is not None and previous['publishedAt'] != post['publishedAt']:
+            if previous is not None and (previous['publishedAt'] != post['publishedAt']
+                                         or previous.get('membershipOnly', False) != post.get('membershipOnly', False)):
                 raise ValueError('Conflicting Weverse post ID')
             if previous is None:
                 seen[post['postId']] = post
@@ -72,7 +75,8 @@ def poll_subscription(subscription, fetch, send, save):
             continue
         if cursor is not None and (timestamp < cursor or (timestamp == cursor and post_id in ids)):
             continue
-        send(channel, post)
+        if not post.get('membershipOnly', False):
+            send(channel, post)
         ids = sorted(set(ids + [post_id])) if timestamp == cursor else [post_id]
         cursor = timestamp
         save(cursor, ids)
