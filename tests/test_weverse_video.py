@@ -7,6 +7,11 @@ from weverse.main import send_post, post_components
 
 
 class VideoTests(unittest.TestCase):
+    def setUp(self):
+        lookup = patch('sns_core.clients.discord_cards._channel_upload_limit', return_value=20 * 1024 * 1024)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+
     def post(self):
         return {'shareUrl': 'https://weverse.io/stayc/artist/3-244693325', 'orderedAttachments': [
             {'type': 'photo', 'data': {'url': 'https://phinf.wevpstatic.net/a.jpg'}},

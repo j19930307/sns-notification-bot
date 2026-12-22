@@ -57,6 +57,11 @@ def events(payloads):
 
 
 class CosmoCardTests(unittest.TestCase):
+    def setUp(self):
+        lookup = patch('sns_core.clients.discord_cards._channel_upload_limit', return_value=20 * 1024 * 1024)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+
     def test_components_match_weverse_layout_and_include_time(self):
         sent = Mock()
         send_post("123", make_post(), sent)
@@ -137,14 +142,14 @@ class CosmoCardTests(unittest.TestCase):
             paths.append(file.name)
             if "large" in url:
                 return False
-            file.write(b"x" * (5 * 1024 * 1024))
+            file.write(b"x" * (13 * 1024 * 1024))
             return True
 
         def fake_send(**payload):
             payloads.append(payload)
             self.assertLessEqual(
                 sum(os.fstat(f.fileno()).st_size for f in payload.get("files", [])),
-                MAX_BYTES,
+                24 * 1024 * 1024 + 512 * 1024,
             )
 
         media = [image(0), video("a"), video("b"), image(1), video("large"), image(2)]

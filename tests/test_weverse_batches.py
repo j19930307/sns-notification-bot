@@ -1,7 +1,7 @@
 import os
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from weverse.bot import poll_subscription
 from weverse.main import send_post
@@ -34,6 +34,27 @@ def events(payloads):
 
 
 class BatchTests(unittest.TestCase):
+    def setUp(self):
+        if self._testMethodName != 'test_lookup_failure_large_video_does_not_advance_cursor':
+            lookup = patch('sns_core.clients.discord_cards._channel_upload_limit', return_value=20 * 1024 * 1024)
+            lookup.start()
+            self.addCleanup(lookup.stop)
+
+    def test_lookup_failure_large_video_does_not_advance_cursor(self):
+        import requests
+        sent, save = Mock(), Mock()
+        subscription = {'subscribed_at': datetime.fromtimestamp(0, timezone.utc),
+                        'discord_channel_id': '123', 'community_id': '1'}
+        def download(data, file, limit):
+            return False if limit < 21 * 1024 * 1024 else True
+        with patch.dict('os.environ', {'BOT_TOKEN': 'test'}), \
+             patch('sns_core.clients.discord_cards.requests.get', side_effect=requests.Timeout('private')):
+            with self.assertRaisesRegex(RuntimeError, 'upload limit'):
+                poll_subscription(subscription, lambda community: [post([video('a')])],
+                                  lambda channel, item: send_post(channel, item, sent, download), save)
+        sent.assert_not_called()
+        save.assert_not_called()
+
     def test_many_photos_and_exact_multiples(self):
         for count in (17, 18, 20, 21):
             with self.subTest(count=count):
@@ -60,13 +81,13 @@ class BatchTests(unittest.TestCase):
             limits.append(limit)
             if data['id'] == 'large':
                 return False
-            file.write(b'x' * (5 * 1024 * 1024))
+            file.write(b'x' * (13 * 1024 * 1024))
             return True
         def send(**payload):
             payloads.append(payload)
-            self.assertLessEqual(sum(os.fstat(f.fileno()).st_size for f in payload.get('files', [])), MAX_BYTES)
+            self.assertLessEqual(sum(os.fstat(f.fileno()).st_size for f in payload.get('files', [])), 24 * 1024 * 1024 + 512 * 1024)
         send_post('123', post([photo(0), video('a'), video('b'), photo(1), video('large'), photo(2)]), send, download)
-        self.assertEqual(limits, [MAX_BYTES] * 3)
+        self.assertEqual(limits, [20 * 1024 * 1024] * 3)
         self.assertEqual(events(payloads), [photo(0)['data']['url'], 'attachment://video0.mp4',
                          'attachment://video0.mp4', photo(1)['data']['url'], 'unavailable', photo(2)['data']['url']])
         self.assertTrue(all(p['allowed_mentions'] == {'parse': []} for p in payloads))
@@ -119,7 +140,7 @@ class BatchTests(unittest.TestCase):
         paths = []
         def download(data, file, limit):
             paths.append(file.name)
-            file.write(b'x' * (5 * 1024 * 1024))
+            file.write(b'x' * (13 * 1024 * 1024))
             return True
         sent = Mock(side_effect=[None, RuntimeError('discord')])
         save = Mock()
