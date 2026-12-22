@@ -1,5 +1,7 @@
 """Discord Components v2 card delivery for Cosmo Room posts."""
 
+import re
+
 from shared.discord_card import (
     MAX_BYTES,
     VideoUnavailable,
@@ -15,11 +17,29 @@ from shared.discord_card import (
 )
 
 
+def _download_for_card(url, file, limit):
+    return download_video(url, file, limit, report_oversize=True)
+
+
+def _oversize_video_link(url):
+    # Only a query-free direct MP4 on the known public resource host is eligible.
+    if not isinstance(url, str) or len(url) > 1500:
+        return None
+    if not re.fullmatch(r'https://resources\.cosmo\.fans/[A-Za-z0-9_./-]+\.mp4', url):
+        return None
+    if any(part in ('.', '..') for part in url.split('/')[3:]):
+        return None
+    return url
+
+
 def resolve_cosmo_emoji():
     return resolve_platform_emoji('cosmo')
 
 
-def send_post(channel, post, post_message=post_components, download=download_video, emoji=''):
+def send_post(channel, post, post_message=post_components, download=_download_for_card, emoji=''):
+    # The scheduler injects the legacy HTTP downloader; preserve custom injections.
+    if download is download_video:
+        download = _download_for_card
     author = post.get('author') if isinstance(post.get('author'), dict) else {}
     media_list = post.get('media')
     media = [
@@ -39,4 +59,5 @@ def send_post(channel, post, post_message=post_components, download=download_vid
         post_message=post_message,
         download=download,
         emoji=emoji,
+        oversize_link=_oversize_video_link,
     )

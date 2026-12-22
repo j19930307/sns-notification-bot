@@ -100,6 +100,11 @@ class SharedVideoDispatchTests(unittest.TestCase):
 
 
 class BerrizCardTests(unittest.TestCase):
+    def setUp(self):
+        lookup = patch('sns_core.clients.discord_cards._channel_upload_limit', return_value=20 * 1024 * 1024)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+
     def test_berriz_sends_components_v2_card_with_images_and_video(self):
         bot = BerrizBot(Mock())
         post = SocialPost(
@@ -151,6 +156,11 @@ class BerrizCardTests(unittest.TestCase):
 
 
 class BstageCardTests(unittest.TestCase):
+    def setUp(self):
+        lookup = patch('sns_core.clients.discord_cards._channel_upload_limit', return_value=20 * 1024 * 1024)
+        lookup.start()
+        self.addCleanup(lookup.stop)
+
     def test_bstage_and_plus_chat_cards_and_video_fallback(self):
         bot = BstageBot(Mock())
         bstage_post = SocialPost(

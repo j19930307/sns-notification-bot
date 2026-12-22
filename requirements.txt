@@ -5,7 +5,7 @@ python-dotenv==1.1.0
 py-cord==2.6.1
 google-api-python-client==2.166.0
 aiohttp==3.13.3
-git+https://github.com/j19930307/sns-core.git@8da797c6e5207a26805ba31cdca1501548234681
+git+https://github.com/j19930307/sns-core.git@3013c23576d4bcc0abac50dfe229bc69fd1400bd
 supabase==2.11.0
 
 fake-useragent==1.4.0
