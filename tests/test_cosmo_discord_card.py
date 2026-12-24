@@ -334,27 +334,29 @@ class CosmoProcessPostsTests(unittest.TestCase):
 
 
 class CosmoMediaRetryTests(unittest.TestCase):
-    def _msg(self, states, msg_id="1585622708282982512"):
+    def _msg(self, items_spec, msg_id="1585622708282982512"):
+        items = []
+        for i, spec in enumerate(items_spec):
+            if isinstance(spec, int):
+                media = {
+                    "url": f"https://resources.cosmo.fans/room-posts/p/{i}.jpeg",
+                    "loading_state": spec,
+                }
+                if spec == 2:
+                    media.update({"width": 3024, "height": 4032, "content_type": "image/jpeg"})
+            else:
+                media = {
+                    "url": f"https://resources.cosmo.fans/room-posts/p/{i}.jpeg",
+                    **spec,
+                }
+            items.append({"media": media})
         return {
             "id": msg_id,
             "components": [
                 {
                     "type": 17,
                     "accent_color": 8018680,
-                    "components": [
-                        {
-                            "type": 12,
-                            "items": [
-                                {
-                                    "media": {
-                                        "url": f"https://resources.cosmo.fans/room-posts/p/{i}.jpeg",
-                                        "loading_state": st,
-                                    }
-                                }
-                                for i, st in enumerate(states)
-                            ],
-                        }
-                    ],
+                    "components": [{"type": 12, "items": items}],
                 }
             ],
         }
@@ -437,6 +439,40 @@ class CosmoMediaRetryTests(unittest.TestCase):
             32768,
             raw_components,
             initial_data=self._msg([1, 1], "999"),
+            http_get=http_get,
+            http_patch=http_patch,
+            sleep=sleep,
+        )
+        self.assertEqual(http_patch.call_count, 1)
+        self.assertEqual(
+            http_patch.call_args.kwargs["json"],
+            {"flags": 32768, "components": raw_components},
+        )
+        self.assertEqual(http_get.call_count, 2)
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_zero_dimension_loaded_success_triggers_patch_retry(self):
+        from cosmo.discord_card import _verify_and_retry_media
+
+        broken = {"loading_state": 2, "width": 0, "height": 0, "content_type": ""}
+        get_broken = Mock()
+        get_broken.json.return_value = self._msg([broken], "999")
+        patch_resp = Mock()
+        patch_resp.json.return_value = self._msg([1], "999")
+        get_ok = Mock()
+        get_ok.json.return_value = self._msg([2], "999")
+
+        http_get = Mock(side_effect=[get_broken, get_ok])
+        http_patch = Mock(return_value=patch_resp)
+        sleep = Mock()
+        raw_components = self._raw_components(1)
+
+        _verify_and_retry_media(
+            "123",
+            "999",
+            32768,
+            raw_components,
+            initial_data=self._msg([1], "999"),
             http_get=http_get,
             http_patch=http_patch,
             sleep=sleep,

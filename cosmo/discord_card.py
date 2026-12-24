@@ -82,13 +82,39 @@ def _has_retryable_external_media(components):
     return has_external
 
 
-def _external_media_states(components):
-    states = []
+def _classify_media_item(media):
+    state = media.get('loading_state')
+    if state == MEDIA_LOADING:
+        return 'loading'
+    width = media.get('width')
+    height = media.get('height')
+    content_type = media.get('content_type')
+    if (
+        state == MEDIA_LOADED_SUCCESS
+        and isinstance(width, int)
+        and width > 0
+        and isinstance(height, int)
+        and height > 0
+        and isinstance(content_type, str)
+        and bool(content_type.strip())
+    ):
+        return 'ready'
+    return 'failed'
+
+
+def _external_media_statuses(components):
+    statuses = []
     for media in _iter_media_objects(components):
         url = media.get('url')
         if isinstance(url, str) and url.startswith('https://'):
-            states.append(media.get('loading_state'))
-    return states
+            statuses.append((
+                _classify_media_item(media),
+                media.get('loading_state'),
+                media.get('width'),
+                media.get('height'),
+                media.get('content_type'),
+            ))
+    return statuses
 
 
 def _verify_and_retry_media(
@@ -114,30 +140,28 @@ def _verify_and_retry_media(
     patch = http_patch or requests.patch
 
     def poll_until_settled(data):
-        states = _external_media_states(data.get('components')) if isinstance(data, dict) else []
+        statuses = _external_media_statuses(data.get('components')) if isinstance(data, dict) else []
         for _ in range(max_polls):
-            if states and all(s == MEDIA_LOADED_SUCCESS for s in states):
-                return states
-            if states and MEDIA_LOADING not in states:
-                return states
+            if statuses and all(s[0] == 'ready' for s in statuses):
+                return statuses
+            if statuses and all(s[0] != 'loading' for s in statuses):
+                return statuses
             sleep(poll_delay)
             resp = get(url, headers=headers, timeout=MEDIA_HTTP_TIMEOUT_SECONDS)
             resp.raise_for_status()
             body = resp.json()
-            states = _external_media_states(body.get('components')) if isinstance(body, dict) else []
-        return states
+            statuses = _external_media_statuses(body.get('components')) if isinstance(body, dict) else []
+        return statuses
 
     try:
-        states = poll_until_settled(initial_data)
-        if not states or all(s == MEDIA_LOADED_SUCCESS for s in states):
+        statuses = poll_until_settled(initial_data)
+        if not statuses or all(s[0] == 'ready' for s in statuses):
             return
         for attempt, delay in enumerate(retry_delays, 1):
-            if MEDIA_LOADED_NOT_FOUND not in states:
-                return
             logging.warning(
-                'Cosmo Discord message %s has failed media unfurl (%s); retrying PATCH (%d/%d) after %.1fs',
+                'Cosmo Discord message %s has failed/incomplete media unfurl (%s); retrying PATCH (%d/%d) after %.1fs',
                 message_id,
-                states,
+                statuses,
                 attempt,
                 len(retry_delays),
                 delay,
@@ -150,12 +174,12 @@ def _verify_and_retry_media(
                 timeout=MEDIA_HTTP_TIMEOUT_SECONDS,
             )
             patch_resp.raise_for_status()
-            states = poll_until_settled(patch_resp.json())
-            if all(s == MEDIA_LOADED_SUCCESS for s in states):
+            statuses = poll_until_settled(patch_resp.json())
+            if all(s[0] == 'ready' for s in statuses):
                 logging.info('Cosmo Discord message %s media unfurl recovered on retry %d', message_id, attempt)
                 return
-        if any(s != MEDIA_LOADED_SUCCESS for s in states):
-            logging.warning('Cosmo Discord message %s still has unfurl issues after retries: %s', message_id, states)
+        if any(s[0] != 'ready' for s in statuses):
+            logging.warning('Cosmo Discord message %s still has unfurl issues after retries: %s', message_id, statuses)
     except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
         logging.warning('Cosmo Discord media verification/retry skipped for message %s: %s', message_id, exc)
 
