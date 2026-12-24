@@ -333,5 +333,154 @@ class CosmoProcessPostsTests(unittest.TestCase):
         self.assertEqual(firebase.set_latest_cosmo_room_post_info.call_args.kwargs["post_id"], 10)
 
 
+class CosmoMediaRetryTests(unittest.TestCase):
+    def _msg(self, states, msg_id="1585622708282982512"):
+        return {
+            "id": msg_id,
+            "components": [
+                {
+                    "type": 17,
+                    "accent_color": 8018680,
+                    "components": [
+                        {
+                            "type": 12,
+                            "items": [
+                                {
+                                    "media": {
+                                        "url": f"https://resources.cosmo.fans/room-posts/p/{i}.jpeg",
+                                        "loading_state": st,
+                                    }
+                                }
+                                for i, st in enumerate(states)
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+
+    def _raw_components(self, count=2):
+        return [
+            {
+                "type": 17,
+                "accent_color": 8018680,
+                "components": [
+                    {
+                        "type": 12,
+                        "items": [
+                            {"media": {"url": f"https://resources.cosmo.fans/room-posts/p/{i}.jpeg"}}
+                            for i in range(count)
+                        ],
+                    }
+                ],
+            }
+        ]
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_already_loaded_skips_get_and_patch(self):
+        from cosmo.discord_card import _verify_and_retry_media
+
+        http_get, http_patch, sleep = Mock(), Mock(), Mock()
+        _verify_and_retry_media(
+            "123",
+            "999",
+            32768,
+            self._raw_components(2),
+            initial_data=self._msg([2, 2], "999"),
+            http_get=http_get,
+            http_patch=http_patch,
+            sleep=sleep,
+        )
+        http_get.assert_not_called()
+        http_patch.assert_not_called()
+        sleep.assert_not_called()
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_loading_then_success_polls_without_patch(self):
+        from cosmo.discord_card import _verify_and_retry_media
+
+        get_resp = Mock()
+        get_resp.json.return_value = self._msg([2, 2], "999")
+        http_get, http_patch, sleep = Mock(return_value=get_resp), Mock(), Mock()
+        _verify_and_retry_media(
+            "123",
+            "999",
+            32768,
+            self._raw_components(2),
+            initial_data=self._msg([1, 1], "999"),
+            http_get=http_get,
+            http_patch=http_patch,
+            sleep=sleep,
+        )
+        self.assertEqual(http_get.call_count, 1)
+        http_patch.assert_not_called()
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_failed_unfurl_retries_patch_and_recovers(self):
+        from cosmo.discord_card import _verify_and_retry_media
+
+        get_failed = Mock()
+        get_failed.json.return_value = self._msg([3, 3], "999")
+        patch_resp = Mock()
+        patch_resp.json.return_value = self._msg([1, 1], "999")
+        get_ok = Mock()
+        get_ok.json.return_value = self._msg([2, 2], "999")
+
+        http_get = Mock(side_effect=[get_failed, get_ok])
+        http_patch = Mock(return_value=patch_resp)
+        sleep = Mock()
+        raw_components = self._raw_components(2)
+
+        _verify_and_retry_media(
+            "123",
+            "999",
+            32768,
+            raw_components,
+            initial_data=self._msg([1, 1], "999"),
+            http_get=http_get,
+            http_patch=http_patch,
+            sleep=sleep,
+        )
+        self.assertEqual(http_patch.call_count, 1)
+        self.assertEqual(
+            http_patch.call_args.kwargs["json"],
+            {"flags": 32768, "components": raw_components},
+        )
+        self.assertEqual(http_get.call_count, 2)
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_verification_errors_do_not_raise_or_break_delivery(self):
+        from cosmo.discord_card import _post_components_with_media_retry
+
+        post_resp = Mock()
+        post_resp.json.return_value = self._msg([1, 1], "999")
+        with patch("cosmo.discord_card.post_components", return_value=post_resp), \
+             patch("cosmo.discord_card.requests.get", side_effect=requests.Timeout("boom")), \
+             patch("cosmo.discord_card.time.sleep"), \
+             patch("logging.warning") as warning:
+            result = _post_components_with_media_retry(
+                channel_id="123",
+                flags=32768,
+                components=self._raw_components(2),
+            )
+        self.assertIs(result, post_resp)
+        self.assertTrue(warning.called)
+
+    def test_messages_with_files_or_attachments_skip_retry(self):
+        from cosmo.discord_card import _post_components_with_media_retry
+
+        post_resp = Mock()
+        post_resp.json.return_value = self._msg([3], "999")
+        with patch("cosmo.discord_card.post_components", return_value=post_resp), \
+             patch("cosmo.discord_card._verify_and_retry_media") as verify:
+            _post_components_with_media_retry(
+                channel_id="123",
+                files=[io.BytesIO(b"vid")],
+                flags=32768,
+                components=self._raw_components(1),
+            )
+        verify.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
