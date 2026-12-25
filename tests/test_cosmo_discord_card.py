@@ -444,9 +444,16 @@ class CosmoMediaRetryTests(unittest.TestCase):
             sleep=sleep,
         )
         self.assertEqual(http_patch.call_count, 1)
+        patched_urls = [
+            it["media"]["url"]
+            for it in http_patch.call_args.kwargs["json"]["components"][0]["components"][0]["items"]
+        ]
         self.assertEqual(
-            http_patch.call_args.kwargs["json"],
-            {"flags": 32768, "components": raw_components},
+            patched_urls,
+            [
+                "https://resources.cosmo.fans/room-posts/p/0.jpeg?_retry=1",
+                "https://resources.cosmo.fans/room-posts/p/1.jpeg?_retry=1",
+            ],
         )
         self.assertEqual(http_get.call_count, 2)
 
@@ -479,10 +486,98 @@ class CosmoMediaRetryTests(unittest.TestCase):
         )
         self.assertEqual(http_patch.call_count, 1)
         self.assertEqual(
-            http_patch.call_args.kwargs["json"],
-            {"flags": 32768, "components": raw_components},
+            http_patch.call_args.kwargs["json"]["components"][0]["components"][0]["items"][0]["media"]["url"],
+            "https://resources.cosmo.fans/room-posts/p/0.jpeg?_retry=1",
         )
         self.assertEqual(http_get.call_count, 2)
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_gallery_images_uploaded_directly_as_attachments(self):
+        from cosmo.discord_card import _post_components_with_media_retry
+
+        def fake_get(url, stream=True, timeout=15):
+            resp = Mock(status_code=200, headers={"Content-Type": "image/jpeg", "Content-Length": "4"})
+            resp.iter_content.return_value = [b"\xff\xd8\xff\xe0"]
+            resp.__enter__ = Mock(return_value=resp)
+            resp.__exit__ = Mock(return_value=False)
+            return resp
+
+        post_resp = Mock()
+        http_post = Mock(return_value=post_resp)
+        raw_components = self._raw_components(2)
+
+        with patch("cosmo.discord_card._resolve_upload_budget", return_value=20 * 1024 * 1024):
+            result = _post_components_with_media_retry(
+                channel_id="123",
+                flags=32768,
+                components=raw_components,
+                http_post=http_post,
+                http_get=fake_get,
+            )
+
+        self.assertIs(result, post_resp)
+        http_post.assert_called_once()
+        kwargs = http_post.call_args.kwargs
+        sent_payload = json.loads(kwargs["data"]["payload_json"])
+        sent_urls = [it["media"]["url"] for it in sent_payload["components"][0]["components"][0]["items"]]
+        self.assertEqual(sent_urls, ["attachment://image0.jpg", "attachment://image1.jpg"])
+        self.assertEqual(list(kwargs["files"].keys()), ["files[0]", "files[1]"])
+        self.assertEqual(kwargs["files"]["files[0]"][0], "image0.jpg")
+        self.assertEqual(kwargs["files"]["files[0]"][2], "image/jpeg")
+        # Original input components must remain unmodified
+        self.assertTrue(raw_components[0]["components"][0]["items"][0]["media"]["url"].startswith("https://"))
+
+    @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
+    def test_mixed_video_and_image_preserves_video_file_order(self):
+        from cosmo.discord_card import _post_components_with_media_retry
+
+        def fake_get(url, stream=True, timeout=15):
+            resp = Mock(status_code=200, headers={"Content-Type": "image/png", "Content-Length": "4"})
+            resp.iter_content.return_value = [b"\x89PNG"]
+            resp.__enter__ = Mock(return_value=resp)
+            resp.__exit__ = Mock(return_value=False)
+            return resp
+
+        components = [
+            {
+                "type": 17,
+                "accent_color": 8018680,
+                "components": [
+                    {
+                        "type": 12,
+                        "items": [
+                            {"media": {"url": "attachment://video0.mp4"}},
+                            {"media": {"url": "https://resources.cosmo.fans/room-posts/p/0.png"}},
+                            {"media": {"url": "https://resources.cosmo.fans/room-posts/p/oversize.mp4"}},
+                        ],
+                    }
+                ],
+            }
+        ]
+        http_post = Mock(return_value=Mock())
+        with patch("cosmo.discord_card._resolve_upload_budget", return_value=20 * 1024 * 1024):
+            _post_components_with_media_retry(
+                channel_id="123",
+                files=[io.BytesIO(b"video-bytes")],
+                flags=32768,
+                components=components,
+                http_post=http_post,
+                http_get=fake_get,
+            )
+
+        kwargs = http_post.call_args.kwargs
+        sent_payload = json.loads(kwargs["data"]["payload_json"])
+        sent_urls = [it["media"]["url"] for it in sent_payload["components"][0]["components"][0]["items"]]
+        self.assertEqual(
+            sent_urls,
+            [
+                "attachment://video0.mp4",
+                "attachment://image0.png",
+                "https://resources.cosmo.fans/room-posts/p/oversize.mp4",
+            ],
+        )
+        self.assertEqual(kwargs["files"]["files[0]"][0], "video0.mp4")
+        self.assertEqual(kwargs["files"]["files[1]"][0], "image0.png")
 
     @patch.dict("os.environ", {"BOT_TOKEN": "test-token"})
     def test_verification_errors_do_not_raise_or_break_delivery(self):
@@ -490,7 +585,9 @@ class CosmoMediaRetryTests(unittest.TestCase):
 
         post_resp = Mock()
         post_resp.json.return_value = self._msg([1, 1], "999")
-        with patch("cosmo.discord_card.post_components", return_value=post_resp), \
+        with patch("cosmo.discord_card._resolve_upload_budget", return_value=20 * 1024 * 1024), \
+             patch("cosmo.discord_card._download_image_bytes", return_value=None), \
+             patch("cosmo.discord_card.post_components", return_value=post_resp), \
              patch("cosmo.discord_card.requests.get", side_effect=requests.Timeout("boom")), \
              patch("cosmo.discord_card.time.sleep"), \
              patch("logging.warning") as warning:
@@ -507,7 +604,9 @@ class CosmoMediaRetryTests(unittest.TestCase):
 
         post_resp = Mock()
         post_resp.json.return_value = self._msg([3], "999")
-        with patch("cosmo.discord_card.post_components", return_value=post_resp), \
+        with patch("cosmo.discord_card._resolve_upload_budget", return_value=20 * 1024 * 1024), \
+             patch("cosmo.discord_card._download_image_bytes", return_value=None), \
+             patch("cosmo.discord_card.post_components", return_value=post_resp), \
              patch("cosmo.discord_card._verify_and_retry_media") as verify:
             _post_components_with_media_retry(
                 channel_id="123",

@@ -1,15 +1,20 @@
 """Discord Components v2 card delivery for Cosmo Room posts."""
 
+import copy
+import io
+import json
 import logging
 import os
 import re
 import time
+from urllib.parse import urlsplit
 
 import requests
 
 from shared.discord_card import (
     DISCORD_API_BASE,
     MAX_BYTES,
+    MAX_FILES_PER_MESSAGE,
     VideoUnavailable,
     author_title,
     download_http_video as download_video,
@@ -29,7 +34,16 @@ MEDIA_POLL_DELAY_SECONDS = 2.5
 MEDIA_MAX_POLLS = 3
 MEDIA_RETRY_DELAYS_SECONDS = (5.0, 10.0)
 MEDIA_HTTP_TIMEOUT_SECONDS = 15
+POST_HTTP_TIMEOUT_SECONDS = 60
 _SNOWFLAKE_RE = re.compile(r'[0-9]{1,20}')
+_IMAGE_CONTENT_TYPES = {
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/png': '.png',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+}
+_VIDEO_EXTENSIONS = ('.mp4', '.m3u8', '.mov', '.webm')
 
 
 def _download_for_card(url, file, limit):
@@ -45,6 +59,128 @@ def _oversize_video_link(url):
     if any(part in ('.', '..') for part in url.split('/')[3:]):
         return None
     return url
+
+
+def _is_downloadable_image_url(url):
+    if not isinstance(url, str) or not url.startswith('https://'):
+        return False
+    path = urlsplit(url).path.lower()
+    return not path.endswith(_VIDEO_EXTENSIONS)
+
+
+def _download_image_bytes(url, max_bytes, *, http_get=None):
+    if max_bytes <= 0 or not _is_downloadable_image_url(url):
+        return None
+    get = http_get or requests.get
+    try:
+        with get(url, stream=True, timeout=MEDIA_HTTP_TIMEOUT_SECONDS) as resp:
+            if resp.status_code != 200:
+                return None
+            content_type = (resp.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            ext = _IMAGE_CONTENT_TYPES.get(content_type)
+            if not ext:
+                return None
+            raw_len = resp.headers.get('Content-Length')
+            if raw_len is not None:
+                try:
+                    if int(raw_len) > max_bytes:
+                        return None
+                except ValueError:
+                    pass
+            buf = bytearray()
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                if len(buf) + len(chunk) > max_bytes:
+                    return None
+                buf.extend(chunk)
+            if not buf:
+                return None
+            return bytes(buf), content_type, ext
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        logging.warning('Cosmo image download failed for %s; falling back to external URL: %s', url, exc)
+        return None
+
+
+def _resolve_upload_budget(channel_id):
+    try:
+        from sns_core.clients.discord_cards import _channel_upload_limit
+        limit = _channel_upload_limit(channel_id)
+        if isinstance(limit, int) and limit > 0:
+            return limit
+    except Exception:
+        pass
+    return MAX_BYTES
+
+
+def _file_size(file_obj):
+    try:
+        return os.fstat(file_obj.fileno()).st_size
+    except (AttributeError, OSError, ValueError):
+        pos = file_obj.tell()
+        file_obj.seek(0, os.SEEK_END)
+        size = file_obj.tell()
+        file_obj.seek(pos)
+        return size
+
+
+def _attach_gallery_images(components, existing_files, upload_budget, *, http_get=None):
+    """Download gallery images and convert them to attachment:// uploads within Discord limits."""
+    prepared = copy.deepcopy(components) if isinstance(components, list) else components
+    file_entries = [
+        (f'video{i}.mp4', f, 'video/mp4')
+        for i, f in enumerate(existing_files or ())
+    ]
+    used_bytes = sum(_file_size(f) for _, f, _ in file_entries)
+    img_idx = 0
+
+    def walk(nodes):
+        nonlocal used_bytes, img_idx
+        if not isinstance(nodes, list):
+            return
+        for comp in nodes:
+            if not isinstance(comp, dict):
+                continue
+            if comp.get('type') == 12:  # MEDIA_GALLERY
+                for item in comp.get('items') or ():
+                    media = item.get('media') if isinstance(item, dict) else None
+                    if not isinstance(media, dict):
+                        continue
+                    if len(file_entries) >= MAX_FILES_PER_MESSAGE:
+                        return
+                    url = media.get('url')
+                    if not _is_downloadable_image_url(url):
+                        continue
+                    remaining = upload_budget - used_bytes
+                    downloaded = _download_image_bytes(url, remaining, http_get=http_get)
+                    if downloaded is None:
+                        continue
+                    data, content_type, ext = downloaded
+                    filename = f'image{img_idx}{ext}'
+                    img_idx += 1
+                    media['url'] = f'attachment://{filename}'
+                    file_entries.append((filename, io.BytesIO(data), content_type))
+                    used_bytes += len(data)
+            if isinstance(comp.get('components'), list):
+                walk(comp['components'])
+
+    walk(prepared)
+    return prepared, file_entries
+
+
+def _cache_bust_components(components, attempt):
+    """Append a retry query param to query-free resources.cosmo.fans URLs to bypass Discord negative cache."""
+    updated = copy.deepcopy(components)
+    for media in _iter_media_objects(updated):
+        url = media.get('url')
+        if (
+            isinstance(url, str)
+            and url.startswith('https://resources.cosmo.fans/')
+            and '?' not in url
+            and '#' not in url
+        ):
+            media['url'] = f'{url}?_retry={attempt}'
+    return updated
 
 
 def _iter_media_objects(components):
@@ -167,10 +303,11 @@ def _verify_and_retry_media(
                 delay,
             )
             sleep(delay)
+            retry_components = _cache_bust_components(components, attempt)
             patch_resp = patch(
                 url,
                 headers=headers,
-                json={'flags': flags, 'components': components},
+                json={'flags': flags, 'components': retry_components},
                 timeout=MEDIA_HTTP_TIMEOUT_SECONDS,
             )
             patch_resp.raise_for_status()
@@ -184,9 +321,30 @@ def _verify_and_retry_media(
         logging.warning('Cosmo Discord media verification/retry skipped for message %s: %s', message_id, exc)
 
 
-def _post_components_with_media_retry(channel_id, files=None, **payload):
-    response = post_components(channel_id=channel_id, files=files, **payload)
+def _post_components_with_media_retry(channel_id, files=None, *, http_post=None, http_get=None, **payload):
     components = payload.get('components')
+    upload_budget = _resolve_upload_budget(channel_id)
+    prepared_components, file_entries = _attach_gallery_images(
+        components,
+        files,
+        upload_budget,
+        http_get=http_get,
+    )
+    attached_new_images = len(file_entries) > len(files or ())
+    if attached_new_images:
+        send_payload = dict(payload, components=prepared_components)
+        post = http_post or requests.post
+        response = post(
+            f'{DISCORD_API_BASE}/channels/{channel_id}/messages',
+            headers={'Authorization': f'Bot {os.environ["BOT_TOKEN"]}'},
+            timeout=POST_HTTP_TIMEOUT_SECONDS,
+            data={'payload_json': json.dumps(send_payload)},
+            files={f'files[{i}]': entry for i, entry in enumerate(file_entries)},
+        )
+        response.raise_for_status()
+        return response
+
+    response = post_components(channel_id=channel_id, files=files, http_post=http_post, **payload)
     if not files and _has_retryable_external_media(components) and hasattr(response, 'json'):
         try:
             data = response.json()
